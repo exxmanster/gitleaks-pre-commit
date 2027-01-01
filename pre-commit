@@ -1,0 +1,187 @@
+#!/bin/sh
+# gitleaks-pre-commit: blocks commits that contain secrets.
+# https://github.com/exxmanster/gitleaks-pre-commit
+#
+# Settings (git config, per repository or --global):
+#   gitleaks.enable   true | false   run the check (default: true)
+#   gitleaks.version  8.30.1         gitleaks version to install when it is missing
+#
+# If gitleaks is not in PATH, the hook downloads the release for the current
+# OS and architecture from GitHub, verifies its SHA-256 checksum and caches it
+# in ${XDG_CACHE_HOME:-~/.cache}/gitleaks-pre-commit/<version>/<os>_<arch>/.
+#
+# Exit codes: 0 = clean or disabled, 1 = secrets found or the check failed.
+
+set -u
+
+GITLEAKS_DEFAULT_VERSION=8.30.1
+
+# The default gitleaks rules find a Telegram bot token only next to the word
+# "telegram", so TELE_TOKEN=... passes them. This rule matches the token format
+# itself. It is used unless the repository has its own .gitleaks.toml or
+# GITLEAKS_CONFIG / GITLEAKS_CONFIG_TOML is set.
+EXTRA_CONFIG=$(cat <<'TOML'
+[extend]
+useDefault = true
+
+[[rules]]
+id = "telegram-bot-token"
+description = "Telegram bot token, whatever the variable is called (for example TELE_TOKEN)"
+regex = '''(?:^|[^0-9A-Za-z_-])([0-9]{5,16}:A[A-Za-z0-9_-]{34})(?:[^A-Za-z0-9_-]|$)'''
+secretGroup = 1
+entropy = 3.5
+keywords = [":a"]
+TOML
+)
+
+say() { printf 'gitleaks-pre-commit: %s\n' "$*" >&2; }
+
+fetch() { # url destination
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 2 "$1" -o "$2"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q "$1" -O "$2"
+  else
+    say "curl or wget is needed to install gitleaks"
+    return 1
+  fi
+}
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | cut -d' ' -f1
+  else
+    say "sha256sum or shasum is needed to verify the download"
+    return 1
+  fi
+}
+
+detect_platform() {
+  case "$(uname -s)" in
+    Linux) os=linux ;;
+    Darwin) os=darwin ;;
+    MINGW* | MSYS* | CYGWIN* | Windows_NT) os=windows ;;
+    *) say "unsupported OS: $(uname -s)"; return 1 ;;
+  esac
+  case "$(uname -m)" in
+    x86_64 | amd64) arch=x64 ;;
+    arm64 | aarch64) arch=arm64 ;;
+    armv7*) arch=armv7 ;;
+    armv6*) arch=armv6 ;;
+    i386 | i686) arch=x32 ;;
+    *) say "unsupported architecture: $(uname -m)"; return 1 ;;
+  esac
+}
+
+install_gitleaks() {
+  version=$(git config --get gitleaks.version 2>/dev/null || echo "$GITLEAKS_DEFAULT_VERSION")
+  version=${version#v}
+  detect_platform || return 1
+
+  ext=tar.gz
+  bin=gitleaks
+  if [ "$os" = windows ]; then
+    ext=zip
+    bin=gitleaks.exe
+  fi
+
+  dir="${XDG_CACHE_HOME:-$HOME/.cache}/gitleaks-pre-commit/$version/${os}_$arch"
+  if [ -x "$dir/$bin" ]; then
+    GITLEAKS="$dir/$bin"
+    return 0
+  fi
+
+  asset="gitleaks_${version}_${os}_${arch}.$ext"
+  base="https://github.com/gitleaks/gitleaks/releases/download/v$version"
+  tmp=$(mktemp -d 2>/dev/null || mktemp -d -t gitleaks)
+  say "gitleaks not found, installing v$version for $os/$arch"
+
+  if ! fetch "$base/$asset" "$tmp/$asset" || ! fetch "$base/gitleaks_${version}_checksums.txt" "$tmp/checksums.txt"; then
+    rm -rf "$tmp"
+    say "download failed: $base/$asset"
+    return 1
+  fi
+
+  expected=$(grep " $asset\$" "$tmp/checksums.txt" | cut -d' ' -f1)
+  actual=$(sha256 "$tmp/$asset") || { rm -rf "$tmp"; return 1; }
+  if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+    rm -rf "$tmp"
+    say "checksum mismatch for $asset, not installing it"
+    return 1
+  fi
+
+  mkdir -p "$dir"
+  if [ "$ext" = zip ]; then
+    if command -v unzip >/dev/null 2>&1; then
+      unzip -q -o "$tmp/$asset" "$bin" -d "$dir"
+    else
+      powershell.exe -NoProfile -Command \
+        "Expand-Archive -Force -Path '$(cygpath -w "$tmp/$asset")' -DestinationPath '$(cygpath -w "$dir")'"
+    fi
+  else
+    tar -xzf "$tmp/$asset" -C "$dir" "$bin"
+  fi
+  rm -rf "$tmp"
+  chmod +x "$dir/$bin" 2>/dev/null || true
+
+  if [ ! -x "$dir/$bin" ]; then
+    say "could not unpack $asset"
+    return 1
+  fi
+  say "installed $dir/$bin"
+  GITLEAKS="$dir/$bin"
+}
+
+find_gitleaks() {
+  if [ -n "${GITLEAKS:-}" ] && [ -x "$GITLEAKS" ]; then
+    return 0
+  fi
+  if command -v gitleaks >/dev/null 2>&1; then
+    GITLEAKS=$(command -v gitleaks)
+    return 0
+  fi
+  install_gitleaks
+}
+
+# install.sh calls the hook with this flag to prepare gitleaks in advance
+if [ "${1:-}" = "--install-gitleaks" ]; then
+  find_gitleaks || exit 1
+  "$GITLEAKS" version
+  exit 0
+fi
+
+enabled=$(git config --bool --get gitleaks.enable 2>/dev/null || echo true)
+if [ "$enabled" != "true" ]; then
+  say "check is disabled (git config gitleaks.enable false), skipping"
+  exit 0
+fi
+
+if ! find_gitleaks; then
+  say "gitleaks is unavailable, commit rejected"
+  say "to commit without the check: git config gitleaks.enable false"
+  exit 1
+fi
+
+top=$(git rev-parse --show-toplevel)
+if [ -z "${GITLEAKS_CONFIG:-}" ] && [ -z "${GITLEAKS_CONFIG_TOML:-}" ] && [ ! -f "$top/.gitleaks.toml" ]; then
+  GITLEAKS_CONFIG_TOML=$EXTRA_CONFIG
+  export GITLEAKS_CONFIG_TOML
+fi
+
+"$GITLEAKS" git --pre-commit --staged --redact --no-banner --verbose
+rc=$?
+
+case $rc in
+  0) exit 0 ;;
+  1)
+    say "secrets found in the staged changes, commit rejected"
+    say "remove them, or mark a false positive with a 'gitleaks:allow' comment, and commit again"
+    exit 1
+    ;;
+  *)
+    say "gitleaks failed with exit code $rc, commit rejected"
+    exit 1
+    ;;
+esac
