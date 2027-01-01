@@ -68,7 +68,7 @@ git config --global gitleaks.enable false  # вимкнути для всіх р
 $ curl -fsSL https://raw.githubusercontent.com/exxmanster/gitleaks-pre-commit/main/install.sh | sh
 gitleaks-pre-commit: hook installed: .git/hooks/pre-commit
 gitleaks-pre-commit: gitleaks not found, installing v8.30.1 for darwin/arm64
-gitleaks-pre-commit: installed /Users/me/.cache/gitleaks-pre-commit/8.30.1/darwin_arm64/gitleaks
+gitleaks-pre-commit: installed ~/.cache/gitleaks-pre-commit/8.30.1/darwin_arm64/gitleaks
 gitleaks-pre-commit: gitleaks is ready
 gitleaks-pre-commit: turn off: git config gitleaks.enable false, turn on: git config gitleaks.enable true
 ```
@@ -80,14 +80,14 @@ $ git add .env && git commit -m "add token"
 Finding:     TELE_TOKEN=REDACTED
 Secret:      REDACTED
 RuleID:      telegram-bot-token
-Entropy:     4.951088
+Entropy:     4.665771
 File:        .env
 Line:        1
 Fingerprint: .env:telegram-bot-token:1
 
-6:25PM INF 0 commits scanned.
-6:25PM INF scanned ~59 bytes (59 bytes) in 44ms
-6:25PM WRN leaks found: 1
+6:54PM INF 0 commits scanned.
+6:54PM INF scanned ~59 bytes (59 bytes) in 160ms
+6:54PM WRN leaks found: 1
 gitleaks-pre-commit: secrets found in the staged changes, commit rejected
 gitleaks-pre-commit: remove them, or mark a false positive with a 'gitleaks:allow' comment, and commit again
 ```
