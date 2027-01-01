@@ -51,7 +51,13 @@ fi
 
 # A fake token in the Telegram bot token format (digits:A + 34 chars).
 # It is assembled at run time, so the repository never contains one.
-tail=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 34)
+# tr reads a bounded chunk: where SIGPIPE is ignored (GitHub's macOS runners),
+# "tr </dev/urandom | head" never ends.
+tail=$(head -c 2000 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | cut -c 1-34)
+if [ ${#tail} -ne 34 ]; then
+  echo "could not make a test token" >&2
+  exit 1
+fi
 token="$(date +%s)0:A$tail"
 
 # expect_rejected <variable> <rule id>: commit <variable>=<token>, expect a rejection by <rule id>
